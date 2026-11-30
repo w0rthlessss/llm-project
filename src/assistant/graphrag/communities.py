@@ -41,7 +41,7 @@ def summarize_community(community: Community, graph: nx.DiGraph, llm: LLMClient)
     # TODO: собрать факты и подсчёты сообщества, попросить модель написать сводку
     
     subgraph = graph.subgraph(community.nodes)
-    entities = [f"{node["name"]} ({node["type"]})" for _, node in sorted(subgraph.nodes(data=True))]
+    entities = [f"{node['name']} ({node['type']})" for _, node in sorted(subgraph.nodes(data=True))]
     
     facts = []
     rel_w = Counter()
