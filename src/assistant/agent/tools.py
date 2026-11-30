@@ -21,4 +21,7 @@ def build_tools(kb: KnowledgeBase, llm: LLMClient, erp: ErpClient) -> dict[str, 
     оставались различимыми. `ErpUnavailable` передаётся дальше: повторы делает агент (FR-8).
     """
     # TODO: пять функций поверх local_search, global_search и клиента ERP
+    
+    
+    
     raise NotImplementedError("Реализуйте build_tools")
