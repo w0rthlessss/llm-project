@@ -73,7 +73,7 @@ def extract_chunk(chunk: Chunk, llm: LLMClient) -> ExtractionResult:
     ]
     
     for attempt in range(2):
-        response = llm.chat(messages=messages, json_schema=EXTRACTION_SCHEMA)
+        response = llm.chat(messages=messages, json_schema=EXTRACTION_SCHEMA, max_tokens=4096)
 
         try:
             raw = RawExtraction.model_validate_json(response.content, strict=True)
