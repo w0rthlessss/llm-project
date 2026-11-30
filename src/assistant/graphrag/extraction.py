@@ -27,6 +27,33 @@ EXAMPLE = """
     }
   ]
 }
+
+Текст:
+В BZ-110 установлены следующие узлы.
+- контроллер – деталь P-2022, поставщик «АвтоматикаСевер»
+Ответ:
+{
+  "entities": [
+    {"type": "Model", "name": "BZ-110"},
+    {"type": "Part", "name": "P-2022"},
+    {"type": "Component", "name": "контроллер"},
+    {"type": "Supplier", "name": "АвтоматикаСевер"}
+  ],
+  "relations": [
+    {
+      "subject_type": "Model", "subject": "BZ-110", "type": "HAS_PART",
+      "object_type": "Part", "object": "P-2022"
+    },
+    {
+      "subject_type": "Part", "subject": "P-2022", "type": "IS_A",
+      "object_type": "Component", "object": "контроллер"
+    },
+    {
+      "subject_type": "Part", "subject": "P-2022", "type": "SUPPLIED_BY",
+      "object_type": "Supplier", "object": "АвтоматикаСевер"
+    }
+  ]
+}
 """.strip()
 
 class RawEntity(BaseModel):
@@ -65,6 +92,9 @@ def extract_chunk(chunk: Chunk, llm: LLMClient) -> ExtractionResult:
             "content": (
                 "Извлекай только сущности и связи, явно указанные в тексте. "
                 "Добавь оба конца каждой связи в список сущностей.\n"
+                "Обработай каждую строку состава оборудования. Модель возьми из заголовка или вводной строки. "
+                "Для каждой строки свяжи модель с указанной деталью через HAS_PART, деталь с узлом через IS_A "
+                "и деталь с поставщиком через SUPPLIED_BY, если он указан.\n"
                 f"Типы сущностей: {', '.join(ENTITY_TYPES)}.\n"
                 f"Допустимые направления связей:\n{DIRECTIONS}\n\n{EXAMPLE}"
             ),
