@@ -15,6 +15,9 @@ def local_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
     `Answer(..., refused=True)` без вызова модели.
     """
     # TODO: опорные сущности, отбор фактов, запрос к модели, источники
+    
+    
+    
     raise NotImplementedError("Реализуйте local_search")
 
 
@@ -26,4 +29,7 @@ def global_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
     Если таких ответов нет, возвращается `Answer(..., refused=True)`.
     """
     # TODO: частичные ответы по сводкам, объединение
+    
+    
+    
     raise NotImplementedError("Реализуйте global_search")
