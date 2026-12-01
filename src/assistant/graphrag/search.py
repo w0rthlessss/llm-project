@@ -101,6 +101,7 @@ def local_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
     facts = []
     lines = []
     sources = set()
+    shown_replacements = []
     size = 0
 
     for source, target in sorted(replacements) + sorted(edges - replacements):
@@ -115,6 +116,8 @@ def local_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
         size += line_size
         lines.append(line)
         facts.append(fact)
+        if edge["type"] == "REPLACED_BY":
+            shown_replacements.append((source, target))
 
         for chunk_id in edge["sources"]:
             document_id = _document_id(chunk_id)
@@ -144,6 +147,24 @@ def local_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
 
     if refused:
         answer = NOT_FOUND
+    elif shown_replacements:
+        # Уточняем ответ только для одной непрерывной цепочки из показанных фактов.
+        next_part = dict(shown_replacements)
+        starts = set(next_part) - set(next_part.values())
+        if len(starts) == 1 and len(next_part) == len(shown_replacements):
+            part = starts.pop()
+            chain = [graph.nodes[part]["name"]]
+            while part in next_part:
+                part = next_part.pop(part)
+                chain.append(graph.nodes[part]["name"])
+            continues = any(edge["type"] == "REPLACED_BY" for _, _, edge in graph.out_edges(part, data=True))
+            answer_codes = find_codes(answer)
+            if not next_part and not continues and chain[-1] not in answer_codes:
+                replacement = "Замена по графу: " + " → ".join(chain) + "."
+                if any(name in answer_codes for name in chain):
+                    answer = replacement
+                else:
+                    answer += "\n" + replacement
 
     return Answer(text=answer, sources=sorted(sources), facts=facts, refused=refused)
 

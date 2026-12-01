@@ -5,10 +5,10 @@ import re
 from collections.abc import Callable
 from decimal import Decimal
 
-from assistant.agent.tools import TOOL_SCHEMAS
+from assistant.agent.tools import TOOL_SCHEMAS, WAREHOUSES
 from assistant.graphrag.search import NOT_FOUND
 from assistant.infra.erp_client import ErpNotFound, ErpRejected, ErpUnavailable
-from assistant.infra.grounding import find_codes
+from assistant.infra.grounding import code_type, find_codes, normalize_code
 from assistant.infra.llm import LLMClient, LLMError, LLMResponse, ToolCall, tool_message
 from assistant.infra.schemas import AgentResult, ToolStep
 
@@ -32,17 +32,20 @@ SYSTEM = (
 
 #шаблоны
 _NUMBER = r"[-−]?[0-9]+(?:[ \u00a0\u202f][0-9]{3})*(?:[.,][0-9]+)?"
+_MARKUP = str.maketrans("", "", "*`_")
 _RUBLES = r"₽|руб(?:лей|ля|ль)?\.?"
 _PIECES = r"шт\.?|штук(?:а|и|у)?|единиц(?:а|ы|у)?|детал(?:ь|и|ей)"
 _PRICE_LABELS = r"цен[ауеы]|стоимость|стоит|по\s+цене"
 _STOCK_LABELS = r"остаток|в\s+наличии|доступно|осталось|на\s+складе"
+_STOCK_AT = rf"(?:{_STOCK_LABELS})(?:\s+в\s+[а-яё-]+)?"
 _ORDER_ID = re.compile(r"(?<![\w-])SO-[0-9]+(?![\w-])", re.IGNORECASE)
 _ORDER_CREATED = re.compile(r"\bзаказ\s+(?:SO-[0-9]+\s+)?(?:успешно\s+)?(?:создан|оформлен)\b", re.IGNORECASE)
 
 
 def _amounts(text: str, units: str, labels: str) -> set[Decimal]:
     suffix = rf"(?<![\w.,−-])({_NUMBER})\s*(?:{units})(?![а-яё])"
-    prefix = rf"\b(?:{labels})\s*[:–—]?\s*({_NUMBER})(?!\w|[.,][0-9]|-[0-9])"
+    part = r"(?:\s+P-[0-9]{4}[A-Z]?)?"
+    prefix = rf"\b(?:{labels}){part}\s*[:–—]?\s*({_NUMBER})(?!\w|[.,][0-9]|-[0-9])"
 
     suffix_amounts = re.findall(suffix, text, re.IGNORECASE)
     prefix_amounts = re.findall(prefix, text, re.IGNORECASE)
@@ -61,6 +64,8 @@ def _amounts(text: str, units: str, labels: str) -> set[Decimal]:
 
 
 def _order_quantities(question: str) -> set[Decimal]:
+    # Число после «на складе» описывает остаток, а не заказ.
+    question = re.sub(rf"\b{_STOCK_AT}\s*[:–—]?\s*{_NUMBER}", "", question, flags=re.IGNORECASE)
     return _amounts(question, _PIECES + r"|P-[0-9]{4}[A-Z]?\b", r"количество|в\s+количестве")
 
 
@@ -179,8 +184,12 @@ def _answer_supported(text: str, question: str, known_codes: set[str], results: 
     if (not created_orders and _ORDER_CREATED.search(text)) or not set(_ORDER_ID.findall(text.upper())) <= order_ids:
         return False
 
+    question = question.translate(_MARKUP)
+    text = text.translate(_MARKUP)
     prices = _amounts(question, _RUBLES, _PRICE_LABELS)
     quantities = _amounts(question, _PIECES, _STOCK_LABELS + r"|количество|в\s+количестве")
+    stock_units = rf"(?:{_PIECES})\s+(?:{_STOCK_LABELS})"
+    stock = _amounts(question, stock_units, _STOCK_AT)
     for result in results:
         price = result.get("price_rub")
         qty = result.get("qty")
@@ -190,17 +199,19 @@ def _answer_supported(text: str, question: str, known_codes: set[str], results: 
 
         if type(qty) is int:
             quantities.add(qty)
-
+            if "warehouse" in result and "order_id" not in result:
+                stock.add(qty)
 
     stated_prices = _amounts(text, _RUBLES, _PRICE_LABELS)
     stated_quantities = _amounts(text, _PIECES, _STOCK_LABELS)
+    stated_stock = _amounts(text, stock_units, _STOCK_AT)
     
     if re.fullmatch(rf"{_NUMBER}[.!]?", text.strip()):
         bare_amount = _amounts(f"значение {text.strip()}", "₽", "значение")
         price_question = re.search(rf"\b(?:{_PRICE_LABELS})\b", question, re.IGNORECASE)
         return bare_amount.issubset(prices if price_question else quantities)
     
-    return stated_prices.issubset(prices) and stated_quantities.issubset(quantities)
+    return stated_prices.issubset(prices) and stated_quantities.issubset(quantities) and stated_stock.issubset(stock)
 
 
 def _known_details(results: list[dict]) -> list[str]:
@@ -248,7 +259,7 @@ def run_agent(
     results: list[dict] = []
     knowledge_refused = False
 
-    def finish(text: str, *, refused: bool = False) -> AgentResult:
+    def finish(text: str, *, refused: bool = False, interrupted: bool = False) -> AgentResult:
         erp_errors = []
 
         for step in outcome.steps:
@@ -257,9 +268,15 @@ def run_agent(
             if not error:
                 continue
 
-            if error == ERP_UNAVAILABLE or error.startswith(ERP_NOT_FOUND):
+            rejected = interrupted and error.startswith("ERP отклонила запрос:")
+            if error == ERP_UNAVAILABLE or error.startswith(ERP_NOT_FOUND) or rejected:
                 if error not in erp_errors:
                     erp_errors.append(error)
+
+        if interrupted and not results:
+            if knowledge_refused or any(error.startswith(ERP_NOT_FOUND) for error in erp_errors):
+                refused = True
+                text = f"{NOT_FOUND}\n{text}"
 
         for error in erp_errors:
             if error.lower() not in text.lower():
@@ -280,7 +297,8 @@ def run_agent(
         reply = _model_reply(llm, messages)
         
         if reply is None:
-            return finish("\n".join(["Модель не смогла подготовить ответ.", *_known_details(results)]))
+            text = "\n".join(["Модель не смогла подготовить ответ.", *_known_details(results)])
+            return finish(text, interrupted=True)
         
         if not reply.tool_calls:
             missing = None
@@ -337,6 +355,17 @@ def run_agent(
                 if _order_quantities(question) != {args["qty"]}:
                     step.error = "Количество заказа не подтверждено."
                     return finish("Уточните, сколько штук нужно заказать.")
+
+                models = [code for code in find_codes(question) if code_type(code) == "Model"]
+                if len(models) == 1 and normalize_code(args["model"]) != models[0]:
+                    step.error = "Модель заказа не подтверждена."
+                    return finish("Уточните модель оборудования для заказа.")
+
+                words = re.findall(r"[\w-]+", question.lower())
+                warehouses = [name for name in WAREHOUSES if name.lower() in words]
+                if len(warehouses) == 1 and args["warehouse"] != warehouses[0]:
+                    step.error = "Склад заказа не подтверждён."
+                    return finish("Уточните склад для заказа.")
                 
                 if confirm is not True:
                     step.error = "Требуется подтверждение заказа."
@@ -369,6 +398,7 @@ def run_agent(
                 step.result = result
             messages.append(tool_message(call, result))
 
-    return finish("\n".join(["Работа прервана: достигнут лимит вызовов инструментов.", *_known_details(results)]))
+    text = "\n".join(["Работа прервана: достигнут лимит вызовов инструментов.", *_known_details(results)])
+    return finish(text, interrupted=True)
 
     # raise NotImplementedError("Реализуйте run_agent")
